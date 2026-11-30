@@ -25,6 +25,7 @@ public class MainActivity extends Activity implements ClockPager.Host {
     // What we last saw, so changes made on the settings page are applied when we come back.
     private int seenLocVersion;
     private int seenRefreshRequest;
+    private int seenCalVersion;
     private int seenPermissions = -1;
 
     @Override
@@ -45,6 +46,7 @@ public class MainActivity extends Activity implements ClockPager.Host {
         });
         seenLocVersion = prefs.locVersion();
         seenRefreshRequest = prefs.refreshRequest();
+        seenCalVersion = prefs.calVersion();
         model.calendarGranted =
                 checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED;
 
@@ -102,6 +104,10 @@ public class MainActivity extends Activity implements ClockPager.Host {
             repo.refresh(true);
         } else if (seenPermissions != -1 && perms != seenPermissions) {
             repo.refresh(true);                           // calendar or location access was just granted/revoked
+        }
+        if (prefs.calVersion() != seenCalVersion) {
+            seenCalVersion = prefs.calVersion();
+            repo.refreshCalendar();                       // different calendars were picked
         }
         seenRefreshRequest = prefs.refreshRequest();
         seenPermissions = perms;

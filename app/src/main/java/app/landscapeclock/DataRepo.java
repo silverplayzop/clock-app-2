@@ -97,6 +97,20 @@ final class DataRepo {
         io.shutdownNow();
     }
 
+    /** Re-reads just the calendar (used when the calendar choice changes). */
+    void refreshCalendar() {
+        io.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    loadCalendar();
+                } catch (Exception ignored) {
+                    // keep whatever we had
+                }
+            }
+        });
+    }
+
     /** Calendar is re-read every call (cheap); weather only when due, or when forced. */
     void refresh(boolean forceWeather) {
         io.execute(new Runnable() {
@@ -165,8 +179,13 @@ final class DataRepo {
         };
 
         List<Model.Event> res = new ArrayList<>();
+        java.util.HashSet<String> seen = new java.util.HashSet<>();
+        String selection = Util.calendarSelection(
+                CalendarContract.Instances.VISIBLE, CalendarContract.Instances.CALENDAR_ID,
+                CalendarContract.Instances.SELF_ATTENDEE_STATUS, CalendarContract.Attendees.ATTENDEE_STATUS_DECLINED,
+                prefs.calendarIds(), prefs.hideDeclined());
         Cursor c = ctx.getContentResolver().query(
-                b.build(), projection, null, null, CalendarContract.Instances.BEGIN + " ASC");
+                b.build(), projection, selection, null, CalendarContract.Instances.BEGIN + " ASC");
         if (c == null) return res;
         try {
             while (c.moveToNext()) {
@@ -181,7 +200,7 @@ final class DataRepo {
                     e.start = utcMidnightToLocal(e.start);
                     e.end = utcMidnightToLocal(e.end);
                 }
-                if (e.end > now) res.add(e);
+                if (e.end > now && seen.add(Util.eventKey(e.title, e.start, e.end))) res.add(e);
             }
         } finally {
             c.close();

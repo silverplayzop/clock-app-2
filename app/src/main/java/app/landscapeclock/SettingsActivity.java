@@ -1,9 +1,12 @@
 package app.landscapeclock;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.database.Cursor;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
@@ -11,6 +14,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
 import android.os.Bundle;
+import android.provider.CalendarContract;
 import android.provider.Settings;
 import android.text.InputType;
 import android.util.DisplayMetrics;
@@ -383,6 +387,23 @@ public class SettingsActivity extends Activity {
                     }
                 }));
 
+        header(list, "Calendar");
+        long[] picked = prefs.calendarIds();
+        String calValue = picked == null ? "As in Calendar app" : (picked.length + " selected");
+        list.addView(row("Calendars shown", calValue, new Runnable() {
+            @Override
+            public void run() {
+                chooseCalendars();
+            }
+        }));
+        list.addView(switchRow("Hide declined events", "Events you said no to are not shown", prefs.hideDeclined(),
+                new CompoundButton.OnCheckedChangeListener() {
+                    @Override
+                    public void onCheckedChanged(CompoundButton b, boolean on) {
+                        prefs.setHideDeclined(on);
+                    }
+                }));
+
         header(list, "Location and data");
         String loc = prefs.autoLocation() ? "Automatic"
                 : (prefs.placeName().isEmpty() ? "A city you chose" : prefs.placeName());
@@ -469,6 +490,84 @@ public class SettingsActivity extends Activity {
         } catch (Exception e) {
             return "";
         }
+    }
+
+    /** Lists every calendar on the phone (all accounts) so you can pick exactly which ones the clock shows. */
+    private void chooseCalendars() {
+        if (checkSelfPermission(Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) {
+            toast("Allow calendar access first");
+            openAppSettings();
+            return;
+        }
+        final ArrayList<Long> ids = new ArrayList<>();
+        final ArrayList<String> labels = new ArrayList<>();
+        final ArrayList<Boolean> visible = new ArrayList<>();
+        Cursor c = null;
+        try {
+            c = getContentResolver().query(CalendarContract.Calendars.CONTENT_URI,
+                    new String[]{CalendarContract.Calendars._ID, CalendarContract.Calendars.CALENDAR_DISPLAY_NAME,
+                            CalendarContract.Calendars.ACCOUNT_NAME, CalendarContract.Calendars.VISIBLE},
+                    null, null, CalendarContract.Calendars.ACCOUNT_NAME + " ASC, "
+                            + CalendarContract.Calendars.CALENDAR_DISPLAY_NAME + " ASC");
+            while (c != null && c.moveToNext()) {
+                ids.add(c.getLong(0));
+                String name = c.getString(1);
+                String account = c.getString(2);
+                labels.add((name == null || name.trim().isEmpty() ? "(unnamed)" : name.trim())
+                        + (account == null ? "" : "  \u2022  " + account));
+                visible.add(c.getInt(3) == 1);
+            }
+        } catch (Exception e) {
+            toast("Could not read the calendars on this phone");
+            return;
+        } finally {
+            if (c != null) c.close();
+        }
+        if (ids.isEmpty()) {
+            toast("No calendars found on this phone");
+            return;
+        }
+
+        long[] saved = prefs.calendarIds();
+        final boolean[] checked = new boolean[ids.size()];
+        for (int i = 0; i < checked.length; i++) {
+            boolean on = visible.get(i); // default: what the Calendar app has ticked
+            if (saved != null) {
+                on = false;
+                for (long id : saved) if (id == ids.get(i)) on = true;
+            }
+            checked[i] = on;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Calendars shown")
+                .setMultiChoiceItems(labels.toArray(new String[0]), checked,
+                        new android.content.DialogInterface.OnMultiChoiceClickListener() {
+                            @Override
+                            public void onClick(android.content.DialogInterface d, int which, boolean isChecked) {
+                                checked[which] = isChecked;
+                            }
+                        })
+                .setPositiveButton("Save", new android.content.DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(android.content.DialogInterface d, int which) {
+                        int n = 0;
+                        for (boolean b : checked) if (b) n++;
+                        long[] out = new long[n];
+                        int k = 0;
+                        for (int i = 0; i < checked.length; i++) if (checked[i]) out[k++] = ids.get(i);
+                        prefs.setCalendarIds(out);
+                        refresh();
+                    }
+                })
+                .setNeutralButton("Use Calendar app's choice", new android.content.DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(android.content.DialogInterface d, int which) {
+                        prefs.setCalendarIds(null);
+                        refresh();
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
     }
 
     private void askCity() {

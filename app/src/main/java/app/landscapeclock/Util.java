@@ -118,4 +118,64 @@ final class Util {
         float a = Math.min(inMs <= 0 ? 1f : ageMs / (float) inMs, outMs <= 0 ? 1f : leftMs / (float) outMs);
         return Math.max(0f, Math.min(1f, a));
     }
+
+    /**
+     * SQL WHERE clause for the calendar Instances query. {@code ids == null} follows the Calendar app's own
+     * choice (only calendars ticked as visible there); an explicit list limits to those calendars (an empty list
+     * matches nothing). Column names are passed in so this stays free of Android classes. Ids are longs, so
+     * nothing user-typed ever reaches the SQL.
+     */
+    static String calendarSelection(String visibleCol, String calIdCol, String selfStatusCol, int declinedValue,
+                                    long[] ids, boolean hideDeclined) {
+        StringBuilder sb = new StringBuilder();
+        if (ids == null) {
+            sb.append(visibleCol).append("=1");
+        } else if (ids.length == 0) {
+            sb.append("1=0");
+        } else {
+            sb.append(calIdCol).append(" IN (");
+            for (int i = 0; i < ids.length; i++) {
+                if (i > 0) sb.append(',');
+                sb.append(ids[i]);
+            }
+            sb.append(')');
+        }
+        if (hideDeclined) {
+            sb.append(" AND (").append(selfStatusCol).append(" IS NULL OR ").append(selfStatusCol)
+                    .append("!=").append(declinedValue).append(')');
+        }
+        return sb.toString();
+    }
+
+    /** Identity of an event for de-duplication (the same invite often appears under two Google accounts). */
+    static String eventKey(String title, long start, long end) {
+        return (title == null ? "" : title.trim().toLowerCase(Locale.ROOT)) + "|" + start + "|" + end;
+    }
+
+    /** Parses "1,2,3" back into ids. Returns null for null (follow the Calendar app); "" gives an empty array. */
+    static long[] parseIds(String csv) {
+        if (csv == null) return null;
+        if (csv.trim().isEmpty()) return new long[0];
+        String[] parts = csv.split(",");
+        long[] out = new long[parts.length];
+        int n = 0;
+        for (String part : parts) {
+            try {
+                out[n] = Long.parseLong(part.trim());
+                n++;
+            } catch (NumberFormatException ignored) {
+                // skip junk
+            }
+        }
+        return java.util.Arrays.copyOf(out, n);
+    }
+
+    static String joinIds(long[] ids) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < ids.length; i++) {
+            if (i > 0) sb.append(',');
+            sb.append(ids[i]);
+        }
+        return sb.toString();
+    }
 }

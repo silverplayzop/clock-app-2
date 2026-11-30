@@ -140,6 +140,26 @@ final class Prefs {
 
     void setAskedPerms() { sp.edit().putBoolean("asked_perms", true).apply(); }
 
+    // ------------------------------------------------------------------ calendars
+
+    /** Calendar ids to show, or null to follow whichever calendars are ticked in the Calendar app. */
+    long[] calendarIds() { return Util.parseIds(sp.getString("cal_ids", null)); }
+
+    void setCalendarIds(long[] ids) {
+        SharedPreferences.Editor e = sp.edit();
+        if (ids == null) e.remove("cal_ids"); else e.putString("cal_ids", Util.joinIds(ids));
+        e.putInt("cal_ver", calVersion() + 1).apply();
+    }
+
+    boolean hideDeclined() { return sp.getBoolean("hide_declined", true); }
+
+    void setHideDeclined(boolean v) {
+        sp.edit().putBoolean("hide_declined", v).putInt("cal_ver", calVersion() + 1).apply();
+    }
+
+    /** Bumped whenever the calendar choice changes, so the clock screen re-reads events. */
+    int calVersion() { return sp.getInt("cal_ver", 0); }
+
     // ------------------------------------------------------------------ face customisation
 
     private static String key(int face, String role) { return "st_" + face + "_" + role; }
