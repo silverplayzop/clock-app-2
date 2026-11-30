@@ -6,6 +6,7 @@ import android.content.IntentFilter;
 import android.graphics.Canvas;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
@@ -14,12 +15,11 @@ import android.os.Handler;
 import android.os.Looper;
 import android.text.TextPaint;
 import android.text.TextUtils;
-import android.view.GestureDetector;
-import android.view.MotionEvent;
 import android.view.View;
 
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Calendar;
 import java.util.Date;
 import java.util.List;
@@ -31,12 +31,6 @@ import java.util.TimeZone;
  * and calendar panel. Updates once per second, aligned to the wall-clock second.
  */
 final class ClockView extends View {
-
-    interface Host {
-        void onFaceChanged(int face);
-
-        void onOpenMenu();
-    }
 
     static final String[] NAMES = {
             "Digital", "Terminal", "Dusk", "Classic", "Paper", "Quiet", "Flip", "Ring", "Night"
@@ -89,7 +83,6 @@ final class ClockView extends View {
 
     private final Prefs prefs;
     private final Model model;
-    private final Host host;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final TextPaint tp = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -102,44 +95,28 @@ final class ClockView extends View {
     private final SimpleDateFormat fmtWeek = new SimpleDateFormat("EEEE", Locale.getDefault());
     private final SimpleDateFormat fmtDM = new SimpleDateFormat("d MMMM", Locale.getDefault());
     private final SimpleDateFormat fmtShort = new SimpleDateFormat("EEE d", Locale.getDefault());
-    private final GestureDetector gestures;
 
     private int face;
     private boolean running;
     private long lastBattery;
     private String hint;
     private long hintUntil;
-    private float downX, downY;
+    private long hintStart;
+    private final Theme[] themeCache = new Theme[THEMES.length];
+    private int themeVer = -1;
+    private final Path bolt = new Path();
 
     private int hour24, hour12, minute, second;
     private boolean pm;
 
-    ClockView(Context context, Prefs prefs, Model model, Host host) {
+    ClockView(Context context, Prefs prefs, Model model) {
         super(context);
         this.prefs = prefs;
         this.model = model;
-        this.host = host;
         this.face = clampFace(prefs.face());
-        gestures = new GestureDetector(context, new GestureDetector.SimpleOnGestureListener() {
-            @Override
-            public boolean onDown(MotionEvent e) {
-                return true;
-            }
-
-            @Override
-            public boolean onSingleTapConfirmed(MotionEvent e) {
-                showHint("Swipe to change face. Press and hold for settings.");
-                return true;
-            }
-
-            @Override
-            public void onLongPress(MotionEvent e) {
-                ClockView.this.host.onOpenMenu();
-            }
-        });
     }
 
-    private static int clampFace(int f) {
+    static int clampFace(int f) {
         return (f < 0 || f >= NAMES.length) ? 0 : f;
     }
 
@@ -147,7 +124,6 @@ final class ClockView extends View {
 
     void start() {
         running = true;
-        face = clampFace(prefs.face());
         handler.removeCallbacks(tick);
         handler.post(tick);
     }
@@ -157,38 +133,17 @@ final class ClockView extends View {
         handler.removeCallbacks(tick);
     }
 
-    void setFace(int f) {
+    /** Shows a face without touching preferences; the pager and the settings preview decide what is shown. */
+    void setFaceIndex(int f) {
         face = clampFace(f);
-        prefs.setFace(face);
-        host.onFaceChanged(face);
-        showHint(NAMES[face] + "   " + (face + 1) + " of " + NAMES.length);
-    }
-
-    private void showHint(String text) {
-        hint = text;
-        hintUntil = System.currentTimeMillis() + 2500L;
         invalidate();
     }
 
-    @Override
-    public boolean onTouchEvent(MotionEvent e) {
-        gestures.onTouchEvent(e);
-        switch (e.getActionMasked()) {
-            case MotionEvent.ACTION_DOWN:
-                downX = e.getX();
-                downY = e.getY();
-                break;
-            case MotionEvent.ACTION_UP:
-                float dx = e.getX() - downX;
-                float dy = e.getY() - downY;
-                if (Math.abs(dx) > getWidth() * 0.12f && Math.abs(dx) > Math.abs(dy) * 1.5f) {
-                    setFace(face + (dx < 0 ? 1 : NAMES.length - 1));
-                }
-                break;
-            default:
-                break;
-        }
-        return true;
+    void showHint(String text) {
+        hint = text;
+        hintStart = System.currentTimeMillis();
+        hintUntil = hintStart + 2600L;
+        invalidate();
     }
 
     private final Runnable tick = new Runnable() {
@@ -364,7 +319,7 @@ final class ClockView extends View {
         if (w < 10f || h < 10f) return;
         long now = System.currentTimeMillis();
         updateTime(now);
-        Theme t = THEMES[clampFace(face)];
+        Theme t = themeFor(clampFace(face));
 
         fill.setStyle(Paint.Style.FILL);
         fill.setStrokeCap(Paint.Cap.BUTT);
@@ -395,19 +350,152 @@ final class ClockView extends View {
                 drawNight(c, w, h, t, now);
                 break;
         }
+        drawBattery(c, w, h, t);
         drawHint(c, w, h, now);
     }
 
     private void drawHint(Canvas c, float w, float h, long now) {
         if (hint == null || now > hintUntil) return;
+        float a = Util.fadeAlpha(now - hintStart, hintUntil - now, 160L, 380L);
+        if (a < 0.02f) {
+            postInvalidateOnAnimation();
+            return;
+        }
         float size = h * 0.040f;
         tp.setTypeface(REG);
         tp.setTextSize(size);
         float tw = tp.measureText(hint) + size * 2.4f;
         float th = size * 2.4f;
         float bottom = h - h * 0.035f;
-        card(c, w / 2f - tw / 2f, bottom - th, w / 2f + tw / 2f, bottom, th / 2f, 0xDD000000);
-        text(c, hint, w / 2f, bottom - th / 2f + size * 0.35f, size, 0xFFFFFFFF, REG, Paint.Align.CENTER, 0f);
+        card(c, w / 2f - tw / 2f, bottom - th, w / 2f + tw / 2f, bottom, th / 2f,
+                Util.withAlpha(0xFF000000, (int) (0xDD * a)));
+        text(c, hint, w / 2f, bottom - th / 2f + size * 0.35f, size,
+                Util.withAlpha(0xFFFFFFFF, (int) (255 * a)), REG, Paint.Align.CENTER, 0f);
+        if (a < 1f) postInvalidateOnAnimation(); // keep frames coming (vsync-aligned) only while fading
+    }
+
+    // ------------------------------------------------------------------ themes with per-face overrides
+
+    /** Cached theme for a face: the built-in look plus any colours or fonts the user changed. */
+    private Theme themeFor(int f) {
+        int ver = prefs.styleVersion();
+        if (ver != themeVer) {
+            Arrays.fill(themeCache, null);
+            themeVer = ver;
+        }
+        Theme t = themeCache[f];
+        if (t == null) {
+            t = buildTheme(f);
+            themeCache[f] = t;
+        }
+        return t;
+    }
+
+    private Theme buildTheme(int f) {
+        Theme b = THEMES[f];
+        int bgTop = prefs.color(f, "bgTop", b.bgTop);
+        int bgBottom = prefs.color(f, "bgBottom", b.bgBottom);
+        boolean bgCustom = prefs.hasColor(f, "bgTop") || prefs.hasColor(f, "bgBottom");
+        int card = b.card;
+        if (prefs.hasColor(f, "card")) {
+            card = Util.withAlpha(prefs.color(f, "card", card), b.card >>> 24); // keep the panel's translucency
+        }
+        return new Theme(bgTop, bgBottom,
+                prefs.color(f, "text", b.text), prefs.color(f, "sub", b.sub), prefs.color(f, "accent", b.accent),
+                card,
+                bgCustom ? Util.isLightBackground(bgTop, bgBottom) : b.light,
+                Fonts.resolve(prefs.font(f, "fTime"), b.timeFace),
+                Fonts.resolve(prefs.font(f, "fBody"), b.body),
+                Fonts.resolve(prefs.font(f, "fStrong"), b.strong));
+    }
+
+    /** Built-in colour for a role, so the settings page can show what "default" looks like. */
+    static int defaultColor(int face, String role) {
+        Theme b = THEMES[clampFace(face)];
+        switch (role) {
+            case "text": return b.text;
+            case "sub": return b.sub;
+            case "accent": return b.accent;
+            case "card": return b.card;
+            case "bgTop": return b.bgTop;
+            default: return b.bgBottom;
+        }
+    }
+
+    // ------------------------------------------------------------------ battery indicator (all faces)
+
+    /**
+     * A proper battery icon with a big percentage, in the top margin on every face. Colour shows the level
+     * (green / amber / red) and a bolt appears while charging.
+     */
+    private void drawBattery(Canvas c, float w, float h, Theme t) {
+        if (!prefs.showBattery() || model.batteryPct < 0) return;
+        int pct = Math.max(0, Math.min(100, model.batteryPct));
+        boolean chg = model.charging;
+
+        float m = h * 0.07f;
+        float ih = h * 0.052f;              // icon height
+        float iw = ih * 2.0f;               // icon width
+        float nub = ih * 0.14f;             // terminal width
+        float cy = m * 0.49f;               // centred inside the top margin, clear of every panel
+        float right = w - m - nub;
+        float left = right - iw;
+        float top = cy - ih / 2f;
+
+        c.save();
+        if (clampFace(face) == FACE_NIGHT) {  // same burn-in drift as the Night face itself
+            float sh = h * 0.006f;
+            c.translate(((minute % 5) - 2) * sh, (((minute / 5) % 5) - 2) * sh);
+        }
+        fill.setShader(null);
+
+        // outline
+        float sw = Math.max(2f, ih * 0.10f);
+        fill.setStyle(Paint.Style.STROKE);
+        fill.setStrokeWidth(sw);
+        fill.setColor(Util.withAlpha(t.text, 0xF0));
+        rf.set(left + sw / 2f, top + sw / 2f, right - sw / 2f, top + ih - sw / 2f);
+        c.drawRoundRect(rf, ih * 0.22f, ih * 0.22f, fill);
+
+        // terminal
+        fill.setStyle(Paint.Style.FILL);
+        rf.set(right + nub * 0.1f, cy - ih * 0.17f, right + nub, cy + ih * 0.17f);
+        c.drawRoundRect(rf, nub * 0.4f, nub * 0.4f, fill);
+
+        // level
+        float pad = sw * 1.7f;
+        float fw = Math.max(ih * 0.12f, (iw - 2f * pad) * pct / 100f);
+        fill.setColor(Util.batteryColor(pct, chg));
+        rf.set(left + pad, top + pad, left + pad + fw, top + ih - pad);
+        c.drawRoundRect(rf, ih * 0.12f, ih * 0.12f, fill);
+
+        // charging bolt, to the left of the icon
+        float textRight = left - ih * 0.30f;
+        if (chg) {
+            float bw = ih * 0.55f;
+            float bx = left - ih * 0.20f - bw;
+            float by = cy - ih / 2f;
+            bolt.reset();
+            bolt.moveTo(bx + bw * 0.62f, by);
+            bolt.lineTo(bx + bw * 0.05f, by + ih * 0.56f);
+            bolt.lineTo(bx + bw * 0.45f, by + ih * 0.56f);
+            bolt.lineTo(bx + bw * 0.30f, by + ih);
+            bolt.lineTo(bx + bw * 0.95f, by + ih * 0.38f);
+            bolt.lineTo(bx + bw * 0.53f, by + ih * 0.38f);
+            bolt.close();
+            fill.setColor(0xFF34C759);
+            c.drawPath(bolt, fill);
+            textRight = bx - ih * 0.25f;
+        }
+
+        // percentage
+        if (prefs.batteryPercent()) {
+            // low battery tints the number amber/red so it is noticed from across the room
+            int numColor = (!chg && pct <= 30) ? Util.batteryColor(pct, false) : t.text;
+            text(c, pct + "%", textRight, cy + ih * 0.37f, ih * 1.1f, numColor, MED, Paint.Align.RIGHT, 0f);
+        }
+        fill.setStyle(Paint.Style.FILL);
+        c.restore();
     }
 
     // ------------------------------------------------------------------ face: Digital / Terminal / Dusk
@@ -862,21 +950,7 @@ final class ClockView extends View {
         }
         String left = sb.toString();
 
-        String bat = "";
-        if (model.batteryPct >= 0) {
-            bat = model.batteryPct + "%";
-            String full = bat + (model.charging ? " charging" : "");
-            // keep the longer label only if the sunrise/sunset text still fits at full size
-            tp.setTypeface(t.body);
-            tp.setTextSize(size);
-            float need = tp.measureText(left) + tp.measureText(full) + h * 0.8f;
-            if (need <= (x1 - x0)) bat = full;
-            else if (model.charging) bat = bat + "+";
-        }
         float bw = 0f;
-        if (!bat.isEmpty()) {
-            bw = text(c, bat, x1, base, size, t.sub, t.body, Paint.Align.RIGHT, 0f);
-        }
         text(c, left, x0, base, size, t.sub, t.body, Paint.Align.LEFT, (x1 - x0) - bw - h * 0.6f);
     }
 }

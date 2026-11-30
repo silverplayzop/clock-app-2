@@ -2,33 +2,30 @@ package app.landscapeclock;
 
 import android.Manifest;
 import android.app.Activity;
-import android.app.AlertDialog;
-import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.pm.PackageManager;
-import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.provider.Settings;
-import android.text.InputType;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
-import android.view.inputmethod.EditorInfo;
-import android.widget.EditText;
-import android.widget.Toast;
 
 import java.util.ArrayList;
 import java.util.List;
 
-public class MainActivity extends Activity implements ClockView.Host {
+public class MainActivity extends Activity implements ClockPager.Host {
     private static final int REQ_PERMISSIONS = 7;
 
     private Prefs prefs;
     private Model model;
-    private ClockView clock;
+    private ClockPager pager;
     private DataRepo repo;
+
+    // What we last saw, so changes made on the settings page are applied when we come back.
+    private int seenLocVersion;
+    private int seenRefreshRequest;
+    private int seenPermissions = -1;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -37,15 +34,17 @@ public class MainActivity extends Activity implements ClockView.Host {
 
         prefs = new Prefs(this);
         model = new Model();
-        clock = new ClockView(this, prefs, model, this);
-        setContentView(clock);
+        pager = new ClockPager(this, prefs, model, this);
+        setContentView(pager);
 
         repo = new DataRepo(this, prefs, model, new Runnable() {
             @Override
             public void run() {
-                clock.invalidate();
+                pager.refreshFaces();
             }
         });
+        seenLocVersion = prefs.locVersion();
+        seenRefreshRequest = prefs.refreshRequest();
         model.calendarGranted =
                 checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED;
 
@@ -57,13 +56,17 @@ public class MainActivity extends Activity implements ClockView.Host {
     protected void onResume() {
         super.onResume();
         hideSystemUi();
-        clock.start();
+        prefs.refreshSystem();   // the phone's unit / 12-24h choice may have changed
+        pager.syncFace();        // the settings page may have picked a different face
+        pager.start();
         repo.start();
+        applyChangesFromSettings();
+        pager.refreshFaces();
     }
 
     @Override
     protected void onPause() {
-        clock.stop();
+        pager.stop();
         repo.stop();
         super.onPause();
     }
@@ -78,6 +81,30 @@ public class MainActivity extends Activity implements ClockView.Host {
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) hideSystemUi();
+    }
+
+    // ------------------------------------------------------------------ applying settings changes
+
+    private int permissionBits() {
+        int bits = 0;
+        if (checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED) bits |= 1;
+        if (checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED) bits |= 2;
+        return bits;
+    }
+
+    private void applyChangesFromSettings() {
+        int perms = permissionBits();
+        model.calendarGranted = (perms & 1) != 0;
+        if (prefs.locVersion() != seenLocVersion) {
+            seenLocVersion = prefs.locVersion();
+            repo.locationChanged();                       // new place: clear old data and reload
+        } else if (prefs.refreshRequest() != seenRefreshRequest) {
+            repo.refresh(true);
+        } else if (seenPermissions != -1 && perms != seenPermissions) {
+            repo.refresh(true);                           // calendar or location access was just granted/revoked
+        }
+        seenRefreshRequest = prefs.refreshRequest();
+        seenPermissions = perms;
     }
 
     // ------------------------------------------------------------------ system UI
@@ -109,16 +136,17 @@ public class MainActivity extends Activity implements ClockView.Host {
         getWindow().setAttributes(lp);
     }
 
-    // ------------------------------------------------------------------ ClockView.Host
+    // ------------------------------------------------------------------ ClockPager.Host
 
     @Override
     public void onFaceChanged(int face) {
         applyBrightness(face);
     }
 
+    /** Press and hold on the clock opens the full settings page. */
     @Override
     public void onOpenMenu() {
-        showMenu();
+        startActivity(new Intent(this, SettingsActivity.class));
     }
 
     // ------------------------------------------------------------------ permissions
@@ -141,141 +169,7 @@ public class MainActivity extends Activity implements ClockView.Host {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        seenPermissions = permissionBits();
         repo.refresh(true);
-    }
-
-    // ------------------------------------------------------------------ settings
-
-    private void showDialog(AlertDialog.Builder builder) {
-        AlertDialog d = builder.create();
-        d.setOnDismissListener(new DialogInterface.OnDismissListener() {
-            @Override
-            public void onDismiss(DialogInterface dialog) {
-                hideSystemUi();
-            }
-        });
-        d.show();
-    }
-
-    private void showMenu() {
-        String loc;
-        if (!prefs.autoLocation() && prefs.hasManual()) {
-            loc = "Location: " + prefs.placeName();
-        } else {
-            loc = "Location: automatic";
-        }
-        final String[] items = {
-                "Watch face: " + ClockView.NAMES[prefs.face()],
-                "Temperature: " + (prefs.fahrenheit() ? "Fahrenheit" : "Celsius"),
-                "Time format: " + (prefs.h24() ? "24-hour" : "12-hour"),
-                "Air quality: " + (prefs.aqiIndia() ? "India (estimated)" : "US"),
-                "Seconds: " + (prefs.showSeconds() ? "shown" : "hidden"),
-                loc + (prefs.autoLocation() ? "" : " (tap to use automatic)"),
-                "Set a city…",
-                "Calendar and location permissions…",
-                "Refresh now",
-                "About the data…"
-        };
-        AlertDialog.Builder b = new AlertDialog.Builder(this);
-        b.setTitle("Settings");
-        b.setItems(items, new DialogInterface.OnClickListener() {
-            @Override
-            public void onClick(DialogInterface dialog, int which) {
-                switch (which) {
-                    case 0:
-                        chooseFace();
-                        return;
-                    case 1:
-                        prefs.setFahrenheit(!prefs.fahrenheit());
-                        break;
-                    case 2:
-                        prefs.setH24(!prefs.h24());
-                        break;
-                    case 3:
-                        prefs.setAqiIndia(!prefs.aqiIndia());
-                        break;
-                    case 4:
-                        prefs.setShowSeconds(!prefs.showSeconds());
-                        break;
-                    case 5:
-                        if (!prefs.autoLocation()) {
-                            prefs.setAutoLocation(true);
-                            repo.refresh(true);
-                        }
-                        break;
-                    case 6:
-                        askCity();
-                        return;
-                    case 7:
-                        openAppSettings();
-                        return;
-                    case 8:
-                        repo.refresh(true);
-                        break;
-                    case 9:
-                        Toast.makeText(MainActivity.this,
-                                "Weather and air quality: Open-Meteo.com (air quality data from CAMS, Copernicus). "
-                                        + "Events come from your phone's calendar.", Toast.LENGTH_LONG).show();
-                        return;
-                    default:
-                        break;
-                }
-                clock.invalidate();
-                showMenu();
-            }
-        });
-        b.setNegativeButton("Close", null);
-        showDialog(b);
-    }
-
-    private void chooseFace() {
-        AlertDialog.Builder b = new AlertDialog.Builder(this);
-        b.setTitle("Watch face");
-        b.setSingleChoiceItems(ClockView.NAMES, prefs.face(), new DialogInterface.OnClickListener() {
-            @Override
-            public void onClick(DialogInterface dialog, int which) {
-                clock.setFace(which);
-                dialog.dismiss();
-            }
-        });
-        b.setNegativeButton("Cancel", null);
-        showDialog(b);
-    }
-
-    private void askCity() {
-        final EditText input = new EditText(this);
-        input.setHint("City name, for example Ghaziabad");
-        input.setSingleLine(true);
-        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS);
-        input.setImeOptions(EditorInfo.IME_FLAG_NO_EXTRACT_UI);
-
-        AlertDialog.Builder b = new AlertDialog.Builder(this);
-        b.setTitle("Set a city");
-        b.setView(input);
-        b.setPositiveButton("Search", new DialogInterface.OnClickListener() {
-            @Override
-            public void onClick(DialogInterface dialog, int which) {
-                String q = input.getText().toString().trim();
-                if (q.isEmpty()) return;
-                repo.searchCity(q, new DataRepo.Done() {
-                    @Override
-                    public void run(boolean ok, String message) {
-                        Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
-                    }
-                });
-            }
-        });
-        b.setNegativeButton("Cancel", null);
-        showDialog(b);
-    }
-
-    private void openAppSettings() {
-        try {
-            Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                    Uri.parse("package:" + getPackageName()));
-            startActivity(i);
-        } catch (Exception e) {
-            Toast.makeText(this, "Open Android Settings, Apps, Landscape Clock, Permissions", Toast.LENGTH_LONG).show();
-        }
     }
 }

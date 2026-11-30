@@ -55,6 +55,10 @@ final class DataRepo {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newFixedThreadPool(2);
     private final AtomicBoolean busy = new AtomicBoolean(false);
+    /** Set when a forced refresh arrives while a load is running, so it is queued instead of dropped. */
+    private final AtomicBoolean again = new AtomicBoolean(false);
+    /** Bumped when the place changes; results from a load that started earlier are discarded. */
+    private volatile int generation;
     private volatile long lastWeatherAttempt = 0L;
     private volatile boolean running;
 
@@ -112,7 +116,7 @@ final class DataRepo {
                 @Override
                 public void run() {
                     try {
-                        loadWeatherAndAir();
+                        loadWeatherAndAir(forceWeather);
                     } catch (Exception ignored) {
                         retrySoon();
                     }
@@ -212,8 +216,39 @@ final class DataRepo {
         });
     }
 
-    private void loadWeatherAndAir() {
-        if (!busy.compareAndSet(false, true)) return;
+    /** Runs a load. A forced request that arrives while one is running is queued (not dropped) and re-run after it. */
+    private void loadWeatherAndAir(boolean force) {
+        if (force) again.set(true);
+        if (!busy.compareAndSet(false, true)) return; // the running loader will notice 'again'
+        try {
+            do {
+                again.set(false);
+                loadOnce();
+            } while (again.get());
+        } finally {
+            busy.set(false);
+        }
+        if (again.get()) loadWeatherAndAir(false); // a request slipped in just as we finished
+    }
+
+    /** Clears the old place's weather and air quality and forces a reload; call after the location changes. */
+    void locationChanged() {
+        main.post(new Runnable() {
+            @Override
+            public void run() {
+                generation++;
+                model.weather = new Model.Weather();
+                model.air = new Model.Air();
+                model.place = "";
+                model.weatherStatus = "Updating location…";
+                onChange.run();
+                refresh(true);
+            }
+        });
+    }
+
+    private void loadOnce() {
+        final int gen = generation;
         try {
             Loc loc = resolveLocation();
             if (loc == null) {
@@ -234,6 +269,7 @@ final class DataRepo {
                 main.post(new Runnable() {
                     @Override
                     public void run() {
+                        if (gen != generation) return;
                         model.weather = fw;
                         model.place = place;
                         onChange.run();
@@ -243,6 +279,7 @@ final class DataRepo {
                 main.post(new Runnable() {
                     @Override
                     public void run() {
+                        if (gen != generation) return;
                         if (!model.weather.valid) model.weatherStatus = "Weather unavailable, check internet";
                         model.place = place;
                         onChange.run();
@@ -262,13 +299,14 @@ final class DataRepo {
                 main.post(new Runnable() {
                     @Override
                     public void run() {
+                        if (gen != generation) return;
                         model.air = fa;
                         onChange.run();
                     }
                 });
             }
         } finally {
-            busy.set(false);
+            // the busy flag belongs to loadWeatherAndAir()
         }
     }
 
@@ -412,13 +450,17 @@ final class DataRepo {
         return null;
     }
 
-    /** Looks a city up by name (Open-Meteo geocoding), stores it, and refreshes. */
-    void searchCity(final String query, final Done cb) {
-        io.execute(new Runnable() {
+    /**
+     * Looks a city up by name (Open-Meteo geocoding) and stores it as the manual location. Safe to call from any
+     * screen; the callback runs on the main thread. The clock screen notices the change via Prefs.locVersion().
+     */
+    static void geocode(final Prefs prefs, final String query, final Done cb) {
+        final Handler ui = new Handler(Looper.getMainLooper());
+        new Thread(new Runnable() {
             @Override
             public void run() {
                 boolean ok = false;
-                String msg = "";
+                String msg;
                 try {
                     String url = "https://geocoding-api.open-meteo.com/v1/search?count=1&language=en&format=json&name="
                             + URLEncoder.encode(query, "UTF-8");
@@ -440,15 +482,14 @@ final class DataRepo {
                 }
                 final boolean fOk = ok;
                 final String fMsg = msg;
-                main.post(new Runnable() {
+                ui.post(new Runnable() {
                     @Override
                     public void run() {
                         cb.run(fOk, fMsg);
-                        if (fOk) refresh(true);
                     }
                 });
             }
-        });
+        }, "city-search").start();
     }
 
     /** optString that treats a JSON null (or a missing key) as empty instead of the text "null". */

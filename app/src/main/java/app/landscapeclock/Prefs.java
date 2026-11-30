@@ -6,41 +6,116 @@ import android.text.format.DateFormat;
 
 import java.util.Locale;
 
-/** Thin wrapper over SharedPreferences with sensible, locale-aware defaults. */
+/** Thin wrapper over SharedPreferences. Unit and time format follow the phone unless the user overrides them. */
 final class Prefs {
+    /** Colour roles a face can override (see ClockView.Theme). */
+    static final String[] COLOR_ROLES = {"text", "sub", "accent", "card", "bgTop", "bgBottom"};
+    /** Font roles a face can override. */
+    static final String[] FONT_ROLES = {"fTime", "fBody", "fStrong"};
+
+    /** Three-way modes: follow the phone, or force the first / second option. */
+    static final int AUTO = 0, FIRST = 1, SECOND = 2;
+
     private final SharedPreferences sp;
     private final Context ctx;
+    private boolean sysFahrenheit;
+    private boolean sysH24;
 
     Prefs(Context c) {
         ctx = c;
         sp = c.getSharedPreferences("landscape_clock", Context.MODE_PRIVATE);
+        refreshSystem();
     }
+
+    // ------------------------------------------------------------------ phone defaults
+
+    /** Re-reads the phone's temperature unit and 12/24-hour choice (cheap to call on resume). */
+    void refreshSystem() {
+        sysH24 = DateFormat.is24HourFormat(ctx);
+        sysFahrenheit = detectSystemFahrenheit();
+    }
+
+    private boolean detectSystemFahrenheit() {
+        try {
+            Locale cfg = ctx.getResources().getConfiguration().getLocales().get(0);
+            String mu = cfg.getUnicodeLocaleType("mu");
+            if (mu == null) mu = Locale.getDefault().getUnicodeLocaleType("mu");
+            String country = cfg.getCountry();
+            if (country == null || country.isEmpty()) country = Locale.getDefault().getCountry();
+            return Util.fahrenheitFor(mu, country);
+        } catch (Exception e) {
+            return Util.fahrenheitFor(null, Locale.getDefault().getCountry());
+        }
+    }
+
+    boolean systemFahrenheit() { return sysFahrenheit; }
+
+    boolean systemH24() { return sysH24; }
+
+    // ------------------------------------------------------------------ face
 
     int face() { return sp.getInt("face", 0); }
+
     void setFace(int v) { sp.edit().putInt("face", v).apply(); }
 
-    boolean fahrenheit() {
-        return sp.getBoolean("fahrenheit", "US".equals(Locale.getDefault().getCountry()));
-    }
-    void setFahrenheit(boolean v) { sp.edit().putBoolean("fahrenheit", v).apply(); }
+    // ------------------------------------------------------------------ units and format
 
-    boolean h24() { return sp.getBoolean("h24", DateFormat.is24HourFormat(ctx)); }
-    void setH24(boolean v) { sp.edit().putBoolean("h24", v).apply(); }
+    /** 0 = automatic, 1 = Celsius, 2 = Fahrenheit. */
+    int tempMode() {
+        if (sp.contains("temp_mode")) return sp.getInt("temp_mode", AUTO);
+        if (sp.contains("fahrenheit")) return sp.getBoolean("fahrenheit", false) ? SECOND : FIRST;
+        return AUTO;
+    }
+
+    void setTempMode(int m) { sp.edit().putInt("temp_mode", m).apply(); }
+
+    boolean fahrenheit() { return Util.resolve3(tempMode(), sysFahrenheit); }
+
+    /** 0 = automatic, 1 = 12-hour, 2 = 24-hour. */
+    int timeMode() {
+        if (sp.contains("time_mode")) return sp.getInt("time_mode", AUTO);
+        if (sp.contains("h24")) return sp.getBoolean("h24", false) ? SECOND : FIRST;
+        return AUTO;
+    }
+
+    void setTimeMode(int m) { sp.edit().putInt("time_mode", m).apply(); }
+
+    boolean h24() { return Util.resolve3(timeMode(), sysH24); }
 
     boolean aqiIndia() {
         return sp.getBoolean("aqi_india", "IN".equals(Locale.getDefault().getCountry()));
     }
+
     void setAqiIndia(boolean v) { sp.edit().putBoolean("aqi_india", v).apply(); }
 
     boolean showSeconds() { return sp.getBoolean("seconds", true); }
+
     void setShowSeconds(boolean v) { sp.edit().putBoolean("seconds", v).apply(); }
 
+    // ------------------------------------------------------------------ battery indicator
+
+    boolean showBattery() { return sp.getBoolean("battery", true); }
+
+    void setShowBattery(boolean v) { sp.edit().putBoolean("battery", v).apply(); }
+
+    boolean batteryPercent() { return sp.getBoolean("battery_pct", true); }
+
+    void setBatteryPercent(boolean v) { sp.edit().putBoolean("battery_pct", v).apply(); }
+
+    // ------------------------------------------------------------------ location
+
     boolean autoLocation() { return sp.getBoolean("auto_loc", true); }
-    void setAutoLocation(boolean v) { sp.edit().putBoolean("auto_loc", v).apply(); }
+
+    void setAutoLocation(boolean v) {
+        sp.edit().putBoolean("auto_loc", v).putInt("loc_ver", locVersion() + 1).apply();
+    }
 
     boolean hasManual() { return sp.contains("m_lat") && sp.contains("m_lon"); }
+
     double lat() { return Double.longBitsToDouble(sp.getLong("m_lat", 0L)); }
+
     double lon() { return Double.longBitsToDouble(sp.getLong("m_lon", 0L)); }
+
     String placeName() { return sp.getString("m_name", ""); }
 
     void setManual(double lat, double lon, String name) {
@@ -49,9 +124,72 @@ final class Prefs {
                 .putLong("m_lon", Double.doubleToLongBits(lon))
                 .putString("m_name", name)
                 .putBoolean("auto_loc", false)
+                .putInt("loc_ver", locVersion() + 1)
                 .apply();
     }
 
+    /** Bumped whenever the location choice changes, so the clock screen knows to reload the weather. */
+    int locVersion() { return sp.getInt("loc_ver", 0); }
+
+    /** Bumped when the user asks for an immediate refresh from the settings page. */
+    void requestRefresh() { sp.edit().putInt("refresh_req", refreshRequest() + 1).apply(); }
+
+    int refreshRequest() { return sp.getInt("refresh_req", 0); }
+
     boolean askedPerms() { return sp.getBoolean("asked_perms", false); }
+
     void setAskedPerms() { sp.edit().putBoolean("asked_perms", true).apply(); }
+
+    // ------------------------------------------------------------------ face customisation
+
+    private static String key(int face, String role) { return "st_" + face + "_" + role; }
+
+    boolean hasColor(int face, String role) { return sp.contains(key(face, role)); }
+
+    int color(int face, String role, int fallback) { return sp.getInt(key(face, role), fallback); }
+
+    void setColor(int face, String role, int argb) {
+        bumpStyle(sp.edit().putInt(key(face, role), argb));
+    }
+
+    void clearColor(int face, String role) { bumpStyle(sp.edit().remove(key(face, role))); }
+
+    /** Saved font id for a role, or null for the face's built-in font. */
+    String font(int face, String role) { return sp.getString(key(face, role), null); }
+
+    void setFont(int face, String role, String id) {
+        bumpStyle(sp.edit().putString(key(face, role), id));
+    }
+
+    void clearFont(int face, String role) { bumpStyle(sp.edit().remove(key(face, role))); }
+
+    boolean isCustomized(int face) {
+        for (String r : COLOR_ROLES) if (sp.contains(key(face, r))) return true;
+        for (String r : FONT_ROLES) if (sp.contains(key(face, r))) return true;
+        return false;
+    }
+
+    void resetFace(int face) {
+        SharedPreferences.Editor e = sp.edit();
+        for (String r : COLOR_ROLES) e.remove(key(face, r));
+        for (String r : FONT_ROLES) e.remove(key(face, r));
+        bumpStyle(e);
+    }
+
+    /** Changes whenever any colour or font override changes; ClockView uses it to rebuild cached themes. */
+    int styleVersion() { return sp.getInt("style_ver", 0); }
+
+    private void bumpStyle(SharedPreferences.Editor e) {
+        e.putInt("style_ver", styleVersion() + 1).apply();
+    }
+
+    // ------------------------------------------------------------------ change listener
+
+    void registerListener(SharedPreferences.OnSharedPreferenceChangeListener l) {
+        sp.registerOnSharedPreferenceChangeListener(l);
+    }
+
+    void unregisterListener(SharedPreferences.OnSharedPreferenceChangeListener l) {
+        sp.unregisterOnSharedPreferenceChangeListener(l);
+    }
 }

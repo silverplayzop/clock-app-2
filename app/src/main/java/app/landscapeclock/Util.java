@@ -39,4 +39,83 @@ final class Util {
     static int withAlpha(int color, int alpha) {
         return (color & 0x00FFFFFF) | ((alpha & 0xFF) << 24);
     }
+
+    /** Countries that use Fahrenheit in everyday life. */
+    private static boolean fahrenheitCountry(String country) {
+        if (country == null) return false;
+        switch (country.toUpperCase(Locale.ROOT)) {
+            case "US": case "PR": case "GU": case "VI": case "AS": case "MP":
+            case "BS": case "BZ": case "KY": case "PW": case "LR": case "FM": case "MH":
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /**
+     * Decides whether a locale wants Fahrenheit. Android 14+ "Regional preferences" put the choice in the
+     * locale's Unicode "mu" extension (celsius / fahrenhe); when that is absent, fall back to the country.
+     */
+    static boolean fahrenheitFor(String muExtension, String country) {
+        if (muExtension != null) {
+            String m = muExtension.toLowerCase(Locale.ROOT);
+            if (m.startsWith("fahr")) return true;
+            if (m.equals("celsius") || m.equals("kelvin")) return false;
+        }
+        return fahrenheitCountry(country);
+    }
+
+    /** Three-way setting: 0 = follow the phone, 1 = forced off, 2 = forced on. */
+    static boolean resolve3(int mode, boolean phoneValue) {
+        if (mode == 2) return true;
+        if (mode == 1) return false;
+        return phoneValue;
+    }
+
+    /** Parses "#RRGGBB", "RRGGBB" or "#RGB". Returns an opaque ARGB int, or null if it is not valid. */
+    static Integer parseHexColor(String text) {
+        if (text == null) return null;
+        String h = text.trim();
+        if (h.startsWith("#")) h = h.substring(1);
+        if (h.length() == 3) {
+            h = "" + h.charAt(0) + h.charAt(0) + h.charAt(1) + h.charAt(1) + h.charAt(2) + h.charAt(2);
+        }
+        if (h.length() != 6) return null;
+        for (int i = 0; i < 6; i++) {
+            if (Character.digit(h.charAt(i), 16) < 0) return null;
+        }
+        return 0xFF000000 | Integer.parseInt(h, 16);
+    }
+
+    static String colorToHex(int argb) {
+        String s = Integer.toHexString(argb & 0xFFFFFF).toUpperCase(Locale.ROOT);
+        while (s.length() < 6) s = "0" + s;
+        return "#" + s;
+    }
+
+    /** Battery level colour: green while charging or healthy, amber when low, red when critical. */
+    static int batteryColor(int pct, boolean charging) {
+        if (charging) return 0xFF34C759;
+        if (pct <= 15) return 0xFFFF453A;
+        if (pct <= 30) return 0xFFFFB020;
+        return 0xFF34C759;
+    }
+
+    /** True when a (possibly custom) two-colour background is bright enough to need dark artwork. */
+    static boolean isLightBackground(int top, int bottom) {
+        return (luma(top) + luma(bottom)) / 2f > 0.55f;
+    }
+
+    private static float luma(int c) {
+        float r = ((c >> 16) & 0xFF) / 255f;
+        float g = ((c >> 8) & 0xFF) / 255f;
+        float b = (c & 0xFF) / 255f;
+        return 0.299f * r + 0.587f * g + 0.114f * b;
+    }
+
+    /** Opacity (0..1) of a transient label: fades in over inMs, holds, fades out over the last outMs. */
+    static float fadeAlpha(long ageMs, long leftMs, long inMs, long outMs) {
+        float a = Math.min(inMs <= 0 ? 1f : ageMs / (float) inMs, outMs <= 0 ? 1f : leftMs / (float) outMs);
+        return Math.max(0f, Math.min(1f, a));
+    }
 }
