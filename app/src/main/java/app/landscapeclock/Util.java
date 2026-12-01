@@ -178,4 +178,111 @@ final class Util {
         }
         return sb.toString();
     }
+
+    // ------------------------------------------------------------------ animation curves (pure, frame-rate independent)
+
+    /** Ease-out with a little overshoot, x in 0..1 (the classic "back" curve). */
+    static float easeOutBack(float x) {
+        if (x <= 0f) return 0f;
+        if (x >= 1f) return 1f;
+        final float c1 = 1.70158f;
+        final float c3 = c1 + 1f;
+        float u = x - 1f;
+        return 1f + c3 * u * u * u + c1 * u * u;
+    }
+
+    static float easeInOut(float x) {
+        float u = Math.max(0f, Math.min(1f, x));
+        return u * u * (3f - 2f * u);
+    }
+
+    /** Scale of an icon that is popping in: 0 -> slight overshoot -> 1. */
+    static float popScale(long ageMs, long durMs) {
+        if (ageMs <= 0L) return 0f;
+        if (ageMs >= durMs) return 1f;
+        return easeOutBack(ageMs / (float) durMs);
+    }
+
+    /** Scale of an icon that gets another notification: 1 -> 1.22 -> 1. */
+    static float bumpScale(long ageMs, long durMs) {
+        if (ageMs <= 0L || ageMs >= durMs) return 1f;
+        return 1f + 0.22f * (float) Math.sin(Math.PI * ageMs / (double) durMs);
+    }
+
+    /** Scale of an icon that is leaving: 1 -> 0. */
+    static float exitScale(long ageMs, long durMs) {
+        if (ageMs <= 0L) return 1f;
+        if (ageMs >= durMs) return 0f;
+        float x = ageMs / (float) durMs;
+        return 1f - x * x;
+    }
+
+    /** Position within a repeating cycle, 0 (inclusive) to 1 (exclusive). */
+    static float cycle(long timeMs, long periodMs) {
+        long m = timeMs % periodMs;
+        if (m < 0L) m += periodMs;
+        return m / (float) periodMs;
+    }
+
+    /** Smooth 0..1..0 breathing over one period. */
+    static float pulse(long timeMs, long periodMs) {
+        return 0.5f - 0.5f * (float) Math.cos(2.0 * Math.PI * cycle(timeMs, periodMs));
+    }
+
+    /** Charging glint: -1 while resting, otherwise how far (0..1) the band has travelled across the battery. */
+    static float shimmer(long timeMs) {
+        float u = (Math.floorMod(timeMs, 2200L)) / 1400f;
+        return u > 1f ? -1f : easeInOut(u);
+    }
+
+    /** Opacity (0..255) of the battery outline while charging: breathes between 176 and 255, never overflows. */
+    static int chargeOutlineAlpha(long timeMs) {
+        return Math.max(0, Math.min(255, 0xB0 + Math.round(0x4F * pulse(timeMs, 1400L))));
+    }
+
+    /** Opacity (0..255) of the charging bolt: breathes between about 140 and 255. */
+    static int chargeBoltAlpha(long timeMs) {
+        return Math.max(0, Math.min(255, Math.round(255f * (0.55f + 0.45f * pulse(timeMs, 1200L)))));
+    }
+
+    /** Burn-in drift of the Night face: a few pixels per minute across a 5x5 grid. */
+    static float[] nightDrift(int minute, float unit) {
+        float sh = unit * 0.006f;
+        return new float[]{((minute % 5) - 2) * sh, (((minute / 5) % 5) - 2) * sh};
+    }
+
+    /** Icon height of the battery indicator as a fraction of the screen height: 0 small, 1 medium, 2 large. */
+    static float batteryIconFraction(int size) {
+        switch (size) {
+            case 0: return 0.032f;
+            case 2: return 0.052f;
+            default: return 0.040f;
+        }
+    }
+
+    // ------------------------------------------------------------------ which notifications get an icon
+
+    /**
+     * Whether a notification should put an icon on the clock. Ongoing things (music players, downloads, USB,
+     * running services), group summaries (they duplicate their children) and our own notifications do not.
+     */
+    static boolean showNotification(String pkg, String ownPkg, boolean ongoing, boolean groupSummary,
+                                    boolean foregroundService, String category) {
+        if (pkg == null || pkg.equals(ownPkg)) return false;
+        if (ongoing || groupSummary || foregroundService) return false;
+        if (category != null) {
+            switch (category) {
+                case "transport":
+                case "progress":
+                case "service":
+                case "sys":
+                case "status":
+                case "call":
+                    return false;
+                default:
+                    break;
+            }
+        }
+        return true;
+    }
 }

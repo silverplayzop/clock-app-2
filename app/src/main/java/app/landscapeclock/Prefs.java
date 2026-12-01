@@ -140,6 +140,56 @@ final class Prefs {
 
     void setAskedPerms() { sp.edit().putBoolean("asked_perms", true).apply(); }
 
+    /** Battery indicator size: 0 small, 1 medium (default), 2 large. */
+    int batterySize() { return sp.getInt("battery_size", 1); }
+
+    void setBatterySize(int v) { sp.edit().putInt("battery_size", v).apply(); }
+
+    boolean chargeAnim() { return sp.getBoolean("charge_anim", true); }
+
+    void setChargeAnim(boolean v) { sp.edit().putBoolean("charge_anim", v).apply(); }
+
+    // ------------------------------------------------------------------ charging launch
+
+    boolean openOnCharge() { return sp.getBoolean("open_on_charge", false); }
+
+    void setOpenOnCharge(boolean v) { sp.edit().putBoolean("open_on_charge", v).apply(); }
+
+    /** When opened by the charger, also show above the lock screen (events and place names become visible). */
+    boolean lockScreenOnCharge() { return sp.getBoolean("lock_on_charge", false); }
+
+    void setLockScreenOnCharge(boolean v) { sp.edit().putBoolean("lock_on_charge", v).apply(); }
+
+    // ------------------------------------------------------------------ notification icons
+
+    boolean notifIcons() { return sp.getBoolean("notif_icons", false); }
+
+    void setNotifIcons(boolean v) { sp.edit().putBoolean("notif_icons", v).apply(); }
+
+    /** Hide pop-ups (via Do Not Disturb visual rules) while the clock is open. */
+    boolean hidePopups() { return sp.getBoolean("hide_popups", false); }
+
+    void setHidePopups(boolean v) { sp.edit().putBoolean("hide_popups", v).apply(); }
+
+    /** The user's Do Not Disturb setup saved before we changed it, or null when we have changed nothing. */
+    int[] dndSaved() {
+        String s = sp.getString("dnd_saved", null);
+        if (s == null) return null;
+        long[] v = Util.parseIds(s);
+        if (v == null || v.length != 6) return null;
+        int[] out = new int[6];
+        for (int i = 0; i < 6; i++) out[i] = (int) v[i];
+        return out;
+    }
+
+    void setDndSaved(int[] v) {
+        long[] l = new long[v.length];
+        for (int i = 0; i < v.length; i++) l[i] = v[i];
+        sp.edit().putString("dnd_saved", Util.joinIds(l)).apply();
+    }
+
+    void clearDndSaved() { sp.edit().remove("dnd_saved").apply(); }
+
     // ------------------------------------------------------------------ calendars
 
     /** Calendar ids to show, or null to follow whichever calendars are ticked in the Calendar app. */

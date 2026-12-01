@@ -5,13 +5,21 @@ import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.DisplayCutout;
+import android.view.Gravity;
 import android.view.GestureDetector;
 import android.view.MotionEvent;
 import android.view.VelocityTracker;
 import android.view.View;
+import android.view.WindowInsets;
 import android.view.ViewConfiguration;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
+
+import java.util.Calendar;
 
 /**
  * Hosts two ClockViews and slides between faces. The page follows the finger, then settles with a flick-aware
@@ -40,6 +48,17 @@ final class ClockPager extends FrameLayout {
 
     private ClockView cur;
     private ClockView other;
+    private final BatteryOverlay battery;
+    private final NotificationStrip strip;
+    private int insL, insT, insR, insB;   // camera-cutout safe area, pixels
+    private final Handler drift = new Handler(Looper.getMainLooper());
+    private final Runnable driftTick = new Runnable() {
+        @Override
+        public void run() {
+            updateDrift();
+            drift.postDelayed(this, 10000L);
+        }
+    };
 
     private int face;
     private int otherFace;
@@ -75,6 +94,15 @@ final class ClockPager extends FrameLayout {
         face = ClockView.clampFace(prefs.face());
         cur.setFaceIndex(face);
 
+        // Small overlays on top of the faces: they animate on their own without redrawing a whole face.
+        battery = new BatteryOverlay(context, prefs);
+        strip = new NotificationStrip(context, prefs);
+        addView(battery, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.END));
+        addView(strip, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.START));
+        syncOverlays();
+
         ViewConfiguration vc = ViewConfiguration.get(context);
         touchSlop = vc.getScaledTouchSlop();
         float density = context.getResources().getDisplayMetrics().density;
@@ -105,11 +133,72 @@ final class ClockPager extends FrameLayout {
     void start() {
         cur.start();
         other.start();
+        drift.removeCallbacks(driftTick);
+        drift.post(driftTick);
     }
 
     void stop() {
         cur.stop();
         other.stop();
+        drift.removeCallbacks(driftTick);
+    }
+
+    /** Matches the battery and notification overlays to the face on show and to the current settings. */
+    private void syncOverlays() {
+        boolean night = cur.isNightFace();
+        battery.setFaceStyle(cur.textColor(), night);
+        battery.onPrefsChanged();
+        strip.setNight(night);
+        strip.onPrefsChanged();
+        updateDrift();
+    }
+
+    /** The Night face drifts a few pixels each minute to protect OLED screens; the overlays follow it. */
+    private void updateDrift() {
+        float dx = 0f;
+        float dy = 0f;
+        if (cur.isNightFace() && getHeight() > 0) {
+            float[] d = Util.nightDrift(Calendar.getInstance().get(Calendar.MINUTE), getHeight());
+            dx = d[0];
+            dy = d[1];
+        }
+        battery.setDrift(dx, dy);
+        strip.setDrift(dx, dy);
+    }
+
+    @Override
+    public WindowInsets onApplyWindowInsets(WindowInsets insets) {
+        int l = 0, t = 0, r = 0, b = 0;
+        if (Build.VERSION.SDK_INT >= 28) {
+            DisplayCutout dc = insets.getDisplayCutout();
+            if (dc != null) {
+                l = dc.getSafeInsetLeft();
+                t = dc.getSafeInsetTop();
+                r = dc.getSafeInsetRight();
+                b = dc.getSafeInsetBottom();
+            }
+        }
+        applySafeInsets(l, t, r, b);
+        return super.onApplyWindowInsets(insets);
+    }
+
+    /** Backgrounds fill the whole screen; faces and overlays keep clear of a camera cutout. */
+    private void applySafeInsets(int l, int t, int r, int b) {
+        if (l == insL && t == insT && r == insR && b == insB) return;
+        insL = l;
+        insT = t;
+        insR = r;
+        insB = b;
+        cur.setContentInsets(l, t, r, b);
+        other.setContentInsets(l, t, r, b);
+        LayoutParams bp = (LayoutParams) battery.getLayoutParams();
+        bp.rightMargin = r;
+        bp.topMargin = t;
+        battery.setLayoutParams(bp);
+        LayoutParams sp = (LayoutParams) strip.getLayoutParams();
+        sp.leftMargin = l;
+        sp.topMargin = t;
+        strip.setLayoutParams(sp);
     }
 
     @Override
@@ -136,6 +225,7 @@ final class ClockPager extends FrameLayout {
     void refreshFaces() {
         cur.invalidate();
         if (pageReady) other.invalidate();
+        syncOverlays();
     }
 
     void showHint(String text) {
@@ -151,6 +241,7 @@ final class ClockPager extends FrameLayout {
         face = f;
         cur.setFaceIndex(f);
         host.onFaceChanged(f);
+        syncOverlays();
     }
 
     // ------------------------------------------------------------------ touch
@@ -279,7 +370,10 @@ final class ClockPager extends FrameLayout {
             host.onFaceChanged(face);
         }
         resetPages();
-        if (commit) cur.showHint(ClockView.NAMES[face] + "   " + (face + 1) + " of " + COUNT);
+        if (commit) {
+            syncOverlays();
+            cur.showHint(ClockView.NAMES[face] + "   " + (face + 1) + " of " + COUNT);
+        }
     }
 
     private void interruptSettle() {

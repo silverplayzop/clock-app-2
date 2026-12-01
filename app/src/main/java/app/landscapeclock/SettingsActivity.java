@@ -13,6 +13,7 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.provider.CalendarContract;
 import android.provider.Settings;
@@ -122,6 +123,8 @@ public class SettingsActivity extends Activity {
     protected void onResume() {
         super.onResume();
         if (preview != null) preview.start();
+        if (prefs.openOnCharge()) ChargeLauncherService.sync(this, prefs); // permission may have just been granted
+        if (!stack.isEmpty()) refresh();                                    // status rows reflect the new permissions
     }
 
     @Override
@@ -379,6 +382,18 @@ public class SettingsActivity extends Activity {
                         prefs.setShowBattery(on);
                     }
                 }));
+        list.addView(row("Battery size", new String[]{"Small", "Medium", "Large"}[prefs.batterySize()], new Runnable() {
+            @Override
+            public void run() {
+                choose("Battery size", new String[]{"Small", "Medium", "Large"}, prefs.batterySize(), new Pick() {
+                    @Override
+                    public void pick(int which) {
+                        prefs.setBatterySize(which);
+                        refresh();
+                    }
+                });
+            }
+        }));
         list.addView(switchRow("Show battery percentage", null, prefs.batteryPercent(),
                 new CompoundButton.OnCheckedChangeListener() {
                     @Override
@@ -386,6 +401,103 @@ public class SettingsActivity extends Activity {
                         prefs.setBatteryPercent(on);
                     }
                 }));
+        list.addView(switchRow("Charging animation", "A moving glint and a pulsing bolt while charging",
+                prefs.chargeAnim(), new CompoundButton.OnCheckedChangeListener() {
+                    @Override
+                    public void onCheckedChanged(CompoundButton b, boolean on) {
+                        prefs.setChargeAnim(on);
+                    }
+                }));
+
+        header(list, "Charging");
+        list.addView(switchRow("Open when charging starts", "Opens the clock as soon as you plug in the charger",
+                prefs.openOnCharge(), new CompoundButton.OnCheckedChangeListener() {
+                    @Override
+                    public void onCheckedChanged(CompoundButton b, boolean on) {
+                        setOpenOnCharge(on);
+                    }
+                }));
+        if (prefs.openOnCharge()) {
+            if (Settings.canDrawOverlays(this)) {
+                list.addView(row("Status", "Ready", new Runnable() {
+                    @Override
+                    public void run() {
+                        showChargeHelp();
+                    }
+                }));
+            } else {
+                list.addView(row("Needs permission", "Display over other apps  \u203A", new Runnable() {
+                    @Override
+                    public void run() {
+                        openOverlaySettings();
+                    }
+                }));
+            }
+            list.addView(switchRow("Show above the lock screen",
+                    "Calendar events and your place name become visible without unlocking",
+                    prefs.lockScreenOnCharge(), new CompoundButton.OnCheckedChangeListener() {
+                        @Override
+                        public void onCheckedChanged(CompoundButton b, boolean on) {
+                            prefs.setLockScreenOnCharge(on);
+                        }
+                    }));
+        }
+
+        header(list, "Notifications");
+        list.addView(switchRow("Show notification icons",
+                "The app's icon pops up with a red dot when it has a notification", prefs.notifIcons(),
+                new CompoundButton.OnCheckedChangeListener() {
+                    @Override
+                    public void onCheckedChanged(CompoundButton b, boolean on) {
+                        setNotifIcons(on);
+                    }
+                }));
+        if (prefs.notifIcons() && !NotifyService.hasAccess(this)) {
+            list.addView(row("Needs permission", "Notification access  \u203A", new Runnable() {
+                @Override
+                public void run() {
+                    openListenerSettings();
+                }
+            }));
+        }
+        list.addView(switchRow("Hide pop-ups while the clock is open",
+                "Uses Do Not Disturb: messages are silent while the clock is open; calls and alarms still ring",
+                prefs.hidePopups(), new CompoundButton.OnCheckedChangeListener() {
+                    @Override
+                    public void onCheckedChanged(CompoundButton b, boolean on) {
+                        setHidePopups(on);
+                    }
+                }));
+        if (prefs.hidePopups() && !NotificationGuard.hasAccess(this)) {
+            list.addView(row("Needs permission", "Do Not Disturb access  \u203A", new Runnable() {
+                @Override
+                public void run() {
+                    openPolicySettings();
+                }
+            }));
+        }
+        if (NotificationGuard.engaged(prefs)) {
+            list.addView(row("Restore my Do Not Disturb settings", "Use if sounds stay muted", new Runnable() {
+                @Override
+                public void run() {
+                    NotificationGuard.release(SettingsActivity.this, prefs);
+                    toast("Do Not Disturb restored");
+                    refresh();
+                }
+            }));
+        }
+        list.addView(row("Permission greyed out?", "Help", new Runnable() {
+            @Override
+            public void run() {
+                new AlertDialog.Builder(SettingsActivity.this)
+                        .setTitle("If a permission is greyed out")
+                        .setMessage("Android 13 and later block some permissions for apps installed from an APK file "
+                                + "until you allow it: open Android Settings, Apps, Landscape Clock, tap the three "
+                                + "dots at the top right, choose \"Allow restricted settings\", then try again.")
+                        .setPositiveButton("OK", null)
+                        .show();
+            }
+        }));
 
         header(list, "Calendar");
         long[] picked = prefs.calendarIds();
@@ -459,6 +571,90 @@ public class SettingsActivity extends Activity {
 
         ScrollView sv = scrollOf(list);
         setPage("Settings", sv, sv);
+    }
+
+    // ------------------------------------------------------------------ charging and notification helpers
+
+    private void setOpenOnCharge(boolean on) {
+        prefs.setOpenOnCharge(on);
+        if (on) {
+            if (Build.VERSION.SDK_INT >= 33
+                    && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 31);
+            }
+            if (!Settings.canDrawOverlays(this)) {
+                toast("Allow \"Display over other apps\" so the clock can open itself");
+                openOverlaySettings();
+            }
+        }
+        ChargeLauncherService.sync(this, prefs);
+        refresh();
+    }
+
+    private void setNotifIcons(boolean on) {
+        prefs.setNotifIcons(on);
+        if (on && !NotifyService.hasAccess(this)) {
+            toast("Turn on Notification access for Landscape Clock");
+            openListenerSettings();
+        }
+        NotifyService.resync();
+        refresh();
+    }
+
+    private void setHidePopups(boolean on) {
+        prefs.setHidePopups(on);
+        if (on && !NotificationGuard.hasAccess(this)) {
+            toast("Turn on Do Not Disturb access for Landscape Clock");
+            openPolicySettings();
+        }
+        if (!on) NotificationGuard.release(this, prefs);
+        refresh();
+    }
+
+    private void openOverlaySettings() {
+        try {
+            startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));
+        } catch (Exception e) {
+            openAppSettings();
+        }
+    }
+
+    private void openListenerSettings() {
+        try {
+            if (Build.VERSION.SDK_INT >= 30) {
+                Intent i = new Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS);
+                i.putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,
+                        new android.content.ComponentName(this, NotifyService.class).flattenToString());
+                startActivity(i);
+            } else {
+                startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
+            }
+        } catch (Exception e) {
+            try {
+                startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
+            } catch (Exception e2) {
+                openAppSettings();
+            }
+        }
+    }
+
+    private void openPolicySettings() {
+        try {
+            startActivity(new Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS));
+        } catch (Exception e) {
+            openAppSettings();
+        }
+    }
+
+    private void showChargeHelp() {
+        new AlertDialog.Builder(this)
+                .setTitle("Open when charging starts")
+                .setMessage("A small background service listens for the charger and opens the clock. If it does not "
+                        + "open, check that \"Display over other apps\" is allowed and that battery optimization is "
+                        + "off for Landscape Clock (some phones also have an \"Autostart\" or \"Pop-up windows while "
+                        + "running in the background\" setting).")
+                .setPositiveButton("OK", null)
+                .show();
     }
 
     private String tempLabel() {
@@ -658,6 +854,11 @@ public class SettingsActivity extends Activity {
         frame.setPadding(dp(1), dp(1), dp(1), dp(1));
         frame.addView(preview, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
+        BatteryOverlay previewBattery = new BatteryOverlay(this, prefs);
+        previewBattery.setFaceStyle(preview.textColor(), preview.isNightFace());
+        previewBattery.onPrefsChanged();
+        frame.addView(previewBattery, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.END));
         left.addView(frame, new LinearLayout.LayoutParams(pvW, pvH));
         TextView note = label("Live preview with sample data. Changes apply only to the "
                 + ClockView.NAMES[f] + " face.", 13, SUB);

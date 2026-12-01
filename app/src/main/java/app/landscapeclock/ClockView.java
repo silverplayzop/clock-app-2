@@ -6,7 +6,6 @@ import android.content.IntentFilter;
 import android.graphics.Canvas;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
-import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
@@ -104,7 +103,7 @@ final class ClockView extends View {
     private long hintStart;
     private final Theme[] themeCache = new Theme[THEMES.length];
     private int themeVer = -1;
-    private final Path bolt = new Path();
+    private int insL, insT, insR, insB; // safe area (camera cutout), pixels
 
     private int hour24, hour12, minute, second;
     private boolean pm;
@@ -137,6 +136,25 @@ final class ClockView extends View {
     void setFaceIndex(int f) {
         face = clampFace(f);
         invalidate();
+    }
+
+    /** Keeps the face clear of a camera cutout; the background still fills the whole screen. */
+    void setContentInsets(int l, int t, int r, int b) {
+        if (l == insL && t == insT && r == insR && b == insB) return;
+        insL = l;
+        insT = t;
+        insR = r;
+        insB = b;
+        invalidate();
+    }
+
+    /** Text colour of the face being shown (the battery and notification overlays match it). */
+    int textColor() {
+        return themeFor(clampFace(face)).text;
+    }
+
+    boolean isNightFace() {
+        return clampFace(face) == FACE_NIGHT;
     }
 
     void showHint(String text) {
@@ -327,31 +345,37 @@ final class ClockView extends View {
         c.drawRect(0f, 0f, w, h, fill);
         fill.setShader(null);
 
+        // The background above covers the whole screen (even behind a camera cutout); the face itself is laid
+        // out inside the safe area so nothing important sits under the cutout.
+        float cw = w - insL - insR;
+        float ch = h - insT - insB;
+        c.save();
+        c.translate(insL, insT);
         switch (clampFace(face)) {
             case 0:
             case 1:
             case 2:
-                drawDigital(c, w, h, t, now);
+                drawDigital(c, cw, ch, t, now);
                 break;
             case 3:
             case 4:
-                drawAnalog(c, w, h, t, now);
+                drawAnalog(c, cw, ch, t, now);
                 break;
             case 5:
-                drawQuiet(c, w, h, t, now);
+                drawQuiet(c, cw, ch, t, now);
                 break;
             case 6:
-                drawFlip(c, w, h, t, now);
+                drawFlip(c, cw, ch, t, now);
                 break;
             case 7:
-                drawRing(c, w, h, t, now);
+                drawRing(c, cw, ch, t, now);
                 break;
             default:
-                drawNight(c, w, h, t, now);
+                drawNight(c, cw, ch, t, now);
                 break;
         }
-        drawBattery(c, w, h, t);
-        drawHint(c, w, h, now);
+        drawHint(c, cw, ch, now);
+        c.restore();
     }
 
     private void drawHint(Canvas c, float w, float h, long now) {
@@ -420,82 +444,6 @@ final class ClockView extends View {
             case "bgTop": return b.bgTop;
             default: return b.bgBottom;
         }
-    }
-
-    // ------------------------------------------------------------------ battery indicator (all faces)
-
-    /**
-     * A proper battery icon with a big percentage, in the top margin on every face. Colour shows the level
-     * (green / amber / red) and a bolt appears while charging.
-     */
-    private void drawBattery(Canvas c, float w, float h, Theme t) {
-        if (!prefs.showBattery() || model.batteryPct < 0) return;
-        int pct = Math.max(0, Math.min(100, model.batteryPct));
-        boolean chg = model.charging;
-
-        float m = h * 0.07f;
-        float ih = h * 0.052f;              // icon height
-        float iw = ih * 2.0f;               // icon width
-        float nub = ih * 0.14f;             // terminal width
-        float cy = m * 0.49f;               // centred inside the top margin, clear of every panel
-        float right = w - m - nub;
-        float left = right - iw;
-        float top = cy - ih / 2f;
-
-        c.save();
-        if (clampFace(face) == FACE_NIGHT) {  // same burn-in drift as the Night face itself
-            float sh = h * 0.006f;
-            c.translate(((minute % 5) - 2) * sh, (((minute / 5) % 5) - 2) * sh);
-        }
-        fill.setShader(null);
-
-        // outline
-        float sw = Math.max(2f, ih * 0.10f);
-        fill.setStyle(Paint.Style.STROKE);
-        fill.setStrokeWidth(sw);
-        fill.setColor(Util.withAlpha(t.text, 0xF0));
-        rf.set(left + sw / 2f, top + sw / 2f, right - sw / 2f, top + ih - sw / 2f);
-        c.drawRoundRect(rf, ih * 0.22f, ih * 0.22f, fill);
-
-        // terminal
-        fill.setStyle(Paint.Style.FILL);
-        rf.set(right + nub * 0.1f, cy - ih * 0.17f, right + nub, cy + ih * 0.17f);
-        c.drawRoundRect(rf, nub * 0.4f, nub * 0.4f, fill);
-
-        // level
-        float pad = sw * 1.7f;
-        float fw = Math.max(ih * 0.12f, (iw - 2f * pad) * pct / 100f);
-        fill.setColor(Util.batteryColor(pct, chg));
-        rf.set(left + pad, top + pad, left + pad + fw, top + ih - pad);
-        c.drawRoundRect(rf, ih * 0.12f, ih * 0.12f, fill);
-
-        // charging bolt, to the left of the icon
-        float textRight = left - ih * 0.30f;
-        if (chg) {
-            float bw = ih * 0.55f;
-            float bx = left - ih * 0.20f - bw;
-            float by = cy - ih / 2f;
-            bolt.reset();
-            bolt.moveTo(bx + bw * 0.62f, by);
-            bolt.lineTo(bx + bw * 0.05f, by + ih * 0.56f);
-            bolt.lineTo(bx + bw * 0.45f, by + ih * 0.56f);
-            bolt.lineTo(bx + bw * 0.30f, by + ih);
-            bolt.lineTo(bx + bw * 0.95f, by + ih * 0.38f);
-            bolt.lineTo(bx + bw * 0.53f, by + ih * 0.38f);
-            bolt.close();
-            fill.setColor(0xFF34C759);
-            c.drawPath(bolt, fill);
-            textRight = bx - ih * 0.25f;
-        }
-
-        // percentage
-        if (prefs.batteryPercent()) {
-            // low battery tints the number amber/red so it is noticed from across the room
-            int numColor = (!chg && pct <= 30) ? Util.batteryColor(pct, false) : t.text;
-            text(c, pct + "%", textRight, cy + ih * 0.37f, ih * 1.1f, numColor, MED, Paint.Align.RIGHT, 0f);
-        }
-        fill.setStyle(Paint.Style.FILL);
-        c.restore();
     }
 
     // ------------------------------------------------------------------ face: Digital / Terminal / Dusk
